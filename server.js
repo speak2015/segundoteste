@@ -267,30 +267,35 @@ Regras de comportamento:
       { role: 'user', content: message }
     ];
 
-    // Chama a API da Anthropic
-    const response = await fetch('https://api.anthropic.com/v1/messages', {
-      method: 'POST',
-      headers: {
-        'Content-Type':         'application/json',
-        'x-api-key':            process.env.ANTHROPIC_API_KEY,
-        'anthropic-version':    '2023-06-01',
-      },
-      body: JSON.stringify({
-        model:      'claude-haiku-4-5-20251001',
-        max_tokens: 1024,
-        system:     systemPrompt,
-        messages,
-      }),
-    });
+    // TODO: Anthropic API temporariamente desabilitada para evitar consumo de créditos.
+    // Substituir pelo bloco abaixo quando a integração for reativada:
+    //
+    // const response = await fetch('https://api.anthropic.com/v1/messages', {
+    //   method: 'POST',
+    //   headers: {
+    //     'Content-Type':         'application/json',
+    //     'x-api-key':            process.env.ANTHROPIC_API_KEY,
+    //     'anthropic-version':    '2023-06-01',
+    //   },
+    //   body: JSON.stringify({
+    //     model:      'claude-haiku-4-5-20251001',
+    //     max_tokens: 1024,
+    //     system:     systemPrompt,
+    //     messages,
+    //   }),
+    // });
+    //
+    // if (!response.ok) {
+    //   const err = await response.text();
+    //   console.error('Erro Anthropic:', err);
+    //   return res.status(500).json({ error: 'Erro ao processar resposta da IA.' });
+    // }
+    //
+    // const data  = await response.json();
+    // const reply = data.content[0].text;
 
-    if (!response.ok) {
-      const err = await response.text();
-      console.error('Erro Anthropic:', err);
-      return res.status(500).json({ error: 'Erro ao processar resposta da IA.' });
-    }
-
-    const data  = await response.json();
-    const reply = data.content[0].text;
+    // Resposta mock — remover quando a API for reativada
+    const reply = 'Olá! Sou a Fraga. Esta é uma resposta de teste. De noite vamos integrar a API da Anthropic corretamente.';
 
     // Salva no histórico (apenas para usuários reais, não teste)
     if (!req.userId.startsWith('test-user-')) {
