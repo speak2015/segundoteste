@@ -17,7 +17,6 @@ const app  = express();
 const PORT = process.env.PORT || 3000;
 
 // ── Banco de dados local (SQLite) ─────────────────────────────
-// Em produção no Railway isso persiste no volume deles.
 const db = new Database('fraga.db');
 
 // Cria tabelas se não existirem
@@ -57,7 +56,6 @@ app.use(helmet());
 // ── CORS: só aceita requisições da extensão Chrome ────────────
 app.use(cors({
   origin: (origin, callback) => {
-    // Permite extensão Chrome e localhost para dev
     const allowed = [
       /^chrome-extension:\/\//,
       /^http:\/\/localhost/,
@@ -71,29 +69,29 @@ app.use(cors({
   credentials: true,
 }));
 
-app.use(express.json({ limit: '10kb' })); // Limita tamanho do body
+app.use(express.json({ limit: '10kb' }));
 
-// ── Rate Limiting Global (anti-DDoS básico) ───────────────────
+// ── Rate Limiting Global ───────────────────────────────────────
 const globalLimit = rateLimit({
-  windowMs: 15 * 60 * 1000, // 15 minutos
-  max: 100,                  // 100 req por IP por janela
+  windowMs: 15 * 60 * 1000,
+  max: 100,
   message: { error: 'Muitas requisições. Tente em 15 minutos.' },
   standardHeaders: true,
   legacyHeaders: false,
 });
 app.use(globalLimit);
 
-// Rate limit mais restrito para auth (anti brute-force)
+// Rate limit para auth
 const authLimit = rateLimit({
-  windowMs: 60 * 60 * 1000, // 1 hora
-  max: 10,                   // 10 tentativas por hora
+  windowMs: 60 * 60 * 1000,
+  max: 10,
   message: { error: 'Muitas tentativas de login. Tente em 1 hora.' },
 });
 
-// Rate limit para o chat
+// Rate limit para chat
 const chatLimit = rateLimit({
-  windowMs: 60 * 1000, // 1 minuto
-  max: 15,             // 15 mensagens por minuto por IP
+  windowMs: 60 * 1000,
+  max: 15,
   message: { error: 'Devagar aí! Muitas mensagens por minuto.' },
 });
 
@@ -113,7 +111,37 @@ function requireAuth(req, res, next) {
   }
 }
 
+// ── Middleware para aceitar token de teste ────────────────────
+function allowTestToken(req, res, next) {
+  const header = req.headers['authorization'];
+  if (!header || !header.startsWith('Bearer ')) {
+    return res.status(401).json({ error: 'Token ausente.' });
+  }
+  const token = header.split(' ')[1];
+  
+  // Aceita token de teste
+  if (token.startsWith('test-token-')) {
+    req.userId = 'test-user-' + token;
+    return next();
+  }
+  
+  // Valida JWT normal
+  try {
+    const payload = jwt.verify(token, process.env.JWT_SECRET);
+    req.userId = payload.userId;
+    next();
+  } catch {
+    return res.status(401).json({ error: 'Token inválido ou expirado.' });
+  }
+}
+
 // ── ROTAS DE AUTENTICAÇÃO ─────────────────────────────────────
+
+// Token de teste (para desenvolvimento)
+app.get('/auth/test-token', (req, res) => {
+  const testToken = 'test-token-' + Date.now();
+  res.json({ token: testToken });
+});
 
 // Cadastro
 app.post('/auth/register', authLimit, async (req, res) => {
@@ -167,7 +195,7 @@ app.post('/auth/login', authLimit, async (req, res) => {
 });
 
 // ── ROTA DE CHAT (coração do produto) ────────────────────────
-app.post('/chat', requireAuth, chatLimit, async (req, res) => {
+app.post('/chat', allowTestToken, chatLimit, async (req, res) => {
   try {
     const { message, pageContext, tone } = req.body;
 
@@ -178,13 +206,18 @@ app.post('/chat', requireAuth, chatLimit, async (req, res) => {
       return res.status(400).json({ error: 'Mensagem muito longa.' });
     }
 
-    // Verifica limite de uso
-    const user = db.prepare('SELECT * FROM users WHERE id = ?').get(req.userId);
-    if (user.plan === 'free' && user.usage_count >= user.usage_limit) {
-      return res.status(402).json({
-        error: 'Limite do plano gratuito atingido.',
-        upgrade: true
-      });
+    // Para token de teste, pula verificação de limite
+    let user = null;
+    if (!req.userId.startsWith('test-user-')) {
+      user = db.prepare('SELECT * FROM users WHERE id = ?').get(req.userId);
+      if (!user) return res.status(404).json({ error: 'Usuário não encontrado.' });
+      
+      if (user.plan === 'free' && user.usage_count >= user.usage_limit) {
+        return res.status(402).json({
+          error: 'Limite do plano gratuito atingido.',
+          upgrade: true
+        });
+      }
     }
 
     // Busca memória do usuário (últimas 10 entradas)
@@ -202,7 +235,7 @@ app.post('/chat', requireAuth, chatLimit, async (req, res) => {
       ? `\n\nO que você já sabe sobre este usuário:\n${memories.map(m => `- ${m.content}`).join('\n')}`
       : '';
 
-    // Contexto da página (o que o usuário está vendo)
+    // Contexto da página
     const pageInfo = pageContext
       ? `\n\nO usuário está com esta página aberta:\nURL: ${pageContext.url}\nTítulo: ${pageContext.title}\nConteúdo visível: ${pageContext.text?.slice(0, 1500)}`
       : '';
@@ -215,7 +248,7 @@ app.post('/chat', requireAuth, chatLimit, async (req, res) => {
     };
     const selectedTone = toneMap[tone] || toneMap.auto;
 
-    // System prompt — identidade da Fraga
+    // System prompt
     const systemPrompt = `Você é a Fraga, uma inteligência artificial brasileira. Sua missão é ser o melhor copiloto de estudos e braço direito nos negócios para o usuário.
 
 Regras de comportamento:
@@ -259,22 +292,27 @@ Regras de comportamento:
     const data  = await response.json();
     const reply = data.content[0].text;
 
-    // Salva no histórico
-    db.prepare('INSERT INTO conversations (id, user_id, role, content) VALUES (?, ?, ?, ?)')
-      .run(uuidv4(), req.userId, 'user', message);
-    db.prepare('INSERT INTO conversations (id, user_id, role, content) VALUES (?, ?, ?, ?)')
-      .run(uuidv4(), req.userId, 'assistant', reply);
+    // Salva no histórico (apenas para usuários reais, não teste)
+    if (!req.userId.startsWith('test-user-')) {
+      db.prepare('INSERT INTO conversations (id, user_id, role, content) VALUES (?, ?, ?, ?)')
+        .run(uuidv4(), req.userId, 'user', message);
+      db.prepare('INSERT INTO conversations (id, user_id, role, content) VALUES (?, ?, ?, ?)')
+        .run(uuidv4(), req.userId, 'assistant', reply);
 
-    // Incrementa uso
-    db.prepare('UPDATE users SET usage_count = usage_count + 1 WHERE id = ?').run(req.userId);
+      // Incrementa uso
+      db.prepare('UPDATE users SET usage_count = usage_count + 1 WHERE id = ?').run(req.userId);
 
-    // Extrai e salva memória automaticamente (a cada 5 mensagens)
-    const updatedUser = db.prepare('SELECT usage_count FROM users WHERE id = ?').get(req.userId);
-    if (updatedUser.usage_count % 5 === 0) {
-      extractAndSaveMemory(req.userId, message, reply);
+      // Extrai e salva memória automaticamente (a cada 5 mensagens)
+      const updatedUser = db.prepare('SELECT usage_count FROM users WHERE id = ?').get(req.userId);
+      if (updatedUser.usage_count % 5 === 0) {
+        extractAndSaveMemory(req.userId, message, reply);
+      }
+
+      res.json({ reply, usage: updatedUser.usage_count, limit: user.usage_limit });
+    } else {
+      // Token de teste: retorna resposta sem salvar
+      res.json({ reply, usage: 0, limit: 999 });
     }
-
-    res.json({ reply, usage: updatedUser.usage_count, limit: user.usage_limit });
 
   } catch (err) {
     console.error(err);
@@ -316,7 +354,20 @@ IA respondeu: "${aiReply.slice(0, 300)}"`
 }
 
 // ── ROTA: perfil e uso do usuário ────────────────────────────
-app.get('/me', requireAuth, (req, res) => {
+app.get('/me', allowTestToken, (req, res) => {
+  // Para token de teste, retorna dados fake
+  if (req.userId.startsWith('test-user-')) {
+    return res.json({
+      id: req.userId,
+      email: 'teste@fraga.app',
+      name: 'Usuário Teste',
+      plan: 'free',
+      usage_count: 0,
+      usage_limit: 999,
+      created_at: new Date().toISOString()
+    });
+  }
+
   const user = db.prepare(
     'SELECT id, email, name, plan, usage_count, usage_limit, created_at FROM users WHERE id = ?'
   ).get(req.userId);
@@ -325,7 +376,7 @@ app.get('/me', requireAuth, (req, res) => {
 });
 
 // ── ROTA: memórias do usuário ─────────────────────────────────
-app.get('/memory', requireAuth, (req, res) => {
+app.get('/memory', allowTestToken, (req, res) => {
   const memories = db.prepare(
     'SELECT content, created_at FROM memory WHERE user_id = ? ORDER BY created_at DESC LIMIT 20'
   ).all(req.userId);
