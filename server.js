@@ -1,6 +1,6 @@
 // ============================================================
 //  FRAGA — Backend Principal
-//  Stack: Node.js + Express
+//  Stack: Node.js + Expresss
 //  Deploy: Railway.app (gratuito para começar)
 // ============================================================
 
